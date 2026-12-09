@@ -1,0 +1,138 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-sans: 'DM Sans', system-ui, sans-serif;
+    --font-serif: 'Lora', Georgia, serif;
+    --font-mono: 'JetBrains Mono', monospace;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background: radial-gradient(circle at 20% 0%, #262b36 0%, #191c23 55%, #14171d 100%);
+    background-attachment: fixed;
+    color: #f1f5f9;
+    letter-spacing: 0.01em;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-reading {
+    font-family: var(--font-serif);
+  }
+
+  .font-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Soft Tactile Surfaces inspired by the reference UI */
+.surface-panel {
+  background: linear-gradient(160deg, #2b303b 0%, #21252e 100%);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  box-shadow:
+    0 18px 40px -12px rgba(7, 9, 14, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.surface-tile {
+  background: linear-gradient(155deg, #303643 0%, #242832 100%);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  box-shadow:
+    0 10px 24px -6px rgba(7, 9, 14, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 180ms ease, border-color 180ms ease;
+}
+
+.surface-tile:hover {
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 14px 28px -6px rgba(7, 9, 14, 0.7),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.surface-tile:active {
+  transform: scale(0.985);
+}
+
+.surface-inset {
+  background: #1b1f27;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+.btn-circle {
+  background: linear-gradient(145deg, #323846 0%, #232731 100%);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow:
+    0 6px 16px rgba(7, 9, 14, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), border-color 150ms ease;
+}
+
+.btn-circle:hover {
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.btn-circle:active {
+  transform: scale(0.95);
+}
+
+.btn-primary-soft {
+  background: linear-gradient(145deg, #2dd4bf 0%, #0d9488 100%);
+  color: #06211e;
+  box-shadow:
+    0 10px 24px -6px rgba(20, 184, 166, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), filter 160ms ease;
+}
+
+.btn-primary-soft:hover {
+  filter: brightness(1.06);
+}
+
+.btn-primary-soft:active {
+  transform: scale(0.98);
+}
+
+/* Soft horizontal metric gradient bars matching the reference Health card */
+.metric-bar-teal {
+  background: linear-gradient(90deg, rgba(45, 212, 191, 0.22) 0%, rgba(36, 40, 50, 0.92) 65%, rgba(33, 37, 46, 0.95) 100%);
+  border: 1px solid rgba(45, 212, 191, 0.18);
+  box-shadow: 0 8px 20px -6px rgba(7, 9, 14, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.metric-bar-sky {
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.22) 0%, rgba(36, 40, 50, 0.92) 65%, rgba(33, 37, 46, 0.95) 100%);
+  border: 1px solid rgba(56, 189, 248, 0.18);
+  box-shadow: 0 8px 20px -6px rgba(7, 9, 14, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.metric-bar-lime {
+  background: linear-gradient(90deg, rgba(163, 230, 53, 0.20) 0%, rgba(36, 40, 50, 0.92) 65%, rgba(33, 37, 46, 0.95) 100%);
+  border: 1px solid rgba(163, 230, 53, 0.18);
+  box-shadow: 0 8px 20px -6px rgba(7, 9, 14, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.metric-bar-rose {
+  background: linear-gradient(90deg, rgba(251, 113, 133, 0.20) 0%, rgba(36, 40, 50, 0.92) 65%, rgba(33, 37, 46, 0.95) 100%);
+  border: 1px solid rgba(251, 113, 133, 0.18);
+  box-shadow: 0 8px 20px -6px rgba(7, 9, 14, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

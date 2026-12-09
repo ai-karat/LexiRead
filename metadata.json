@@ -1,0 +1,6 @@
+{
+  "name": "LexiRead A1-A2",
+  "description": "AI-powered A1-A2 English reading, interactive fill-in-the-blank exercises, contextual Turkish word explorer, and study groups.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
