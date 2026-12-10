@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookMarked, BookOpen, User, Users } from 'lucide-react';
+import { BookMarked, BookOpen, GraduationCap, User, Users } from 'lucide-react';
 import {
   GroupMessage,
   Story,
@@ -15,11 +15,12 @@ import {
 } from './services/api.ts';
 import { AuthView } from './components/AuthView.tsx';
 import { ReadWorkspace } from './components/ReadWorkspace.tsx';
+import { GrammarView } from './components/GrammarView.tsx';
 import { VocabularyView } from './components/VocabularyView.tsx';
 import { GroupsView } from './components/GroupsView.tsx';
 import { ProfileView } from './components/ProfileView.tsx';
 
-type TabKey = 'read' | 'words' | 'groups' | 'profile';
+type TabKey = 'read' | 'grammar' | 'words' | 'groups' | 'profile';
 
 export default function App() {
   const [booting, setBooting] = useState(true);
@@ -121,6 +122,7 @@ export default function App() {
 
   const navItems: { key: TabKey; label: string; icon: typeof BookOpen; accent: string }[] = [
     { key: 'read', label: 'Oku', icon: BookOpen, accent: 'text-lime-400' },
+    { key: 'grammar', label: 'Gramer', icon: GraduationCap, accent: 'text-amber-400' },
     { key: 'words', label: 'Kelimeler', icon: BookMarked, accent: 'text-sky-400' },
     { key: 'groups', label: 'Gruplar', icon: Users, accent: 'text-pink-400' },
     { key: 'profile', label: 'Profil', icon: User, accent: 'text-teal-400' },
@@ -190,6 +192,8 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'grammar' && <GrammarView userLevel={user.level} />}
+
         {activeTab === 'words' && (
           <VocabularyView
             studiedWords={user.studiedWords}
@@ -242,7 +246,7 @@ export default function App() {
         aria-label="Mobil gezinme"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#1e222b]/95 backdrop-blur-xl border-t border-white/[0.07] pb-safe"
       >
-        <div className="grid grid-cols-4 h-16 items-center px-2">
+        <div className="grid grid-cols-5 h-16 items-center px-1.5">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.key;

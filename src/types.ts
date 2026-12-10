@@ -150,3 +150,48 @@ export interface WordLookupResult {
   otherMeanings: WordMeaningEntry[];
   source: 'story' | 'cache' | 'gemini' | 'fallback';
 }
+
+export type GrammarPolarity = 'positive' | 'negative' | 'question';
+export type GrammarFocusType = 'mixed' | GrammarPolarity;
+
+export interface GrammarFormulaSegment {
+  role: 'subject' | 'aux' | 'verb' | 'object' | 'time' | 'place' | 'other';
+  label: string;
+}
+
+export interface GrammarPronounRow {
+  pronouns: string;
+  verbForm: string;
+  positiveEn: string;
+  positiveTr: string;
+  negativeEn: string;
+  negativeTr: string;
+  questionEn: string;
+  questionTr: string;
+}
+
+export interface GrammarExampleSentence {
+  polarity: GrammarPolarity;
+  english: string;
+  turkish: string;
+  grammarNote: string;
+}
+
+export interface GrammarTopic {
+  id: string;
+  title: string;
+  turkishTitle: string;
+  level: CEFRLevel;
+  category: 'Zamanlar' | 'Temel Yapılar' | 'Koşul & Bağlaç' | 'İleri Yapılar';
+  inReferenceChart?: boolean;
+  summaryTr: string;
+  whenToUseTr: string[];
+  formulaText: string;
+  auxiliaryInfoTr?: string;
+  formulaSegments: GrammarFormulaSegment[];
+  timeSignals: string[];
+  commonMistakeTr: string;
+  pronounTable: GrammarPronounRow[];
+  defaultExamples: GrammarExampleSentence[];
+}
+

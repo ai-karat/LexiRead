@@ -14,9 +14,18 @@ import {
   toPublicProfile,
   verifyPassword,
 } from './server/store.ts';
-import { generateStoryForLevel, lookupWordWithAI } from './server/geminiService.ts';
+import { generateGrammarExamples, generateStoryForLevel, lookupWordWithAI } from './server/geminiService.ts';
 import { supabaseSync } from './server/supabaseStore.ts';
-import { CEFRLevel, GroupLevelFocus, GroupMessage, isValidCEFRLevel, StudyGroup } from './src/types.ts';
+import { GRAMMAR_TOPICS } from './src/data/grammarCurriculum.ts';
+import {
+  CEFRLevel,
+  GrammarExampleSentence,
+  GrammarFocusType,
+  GroupLevelFocus,
+  GroupMessage,
+  isValidCEFRLevel,
+  StudyGroup,
+} from './src/types.ts';
 
 const PORT = 3000;
 const SESSION_COOKIE = 'lexiread_session';
@@ -155,7 +164,7 @@ const aiRateLimitMap = new Map<string, number[]>();
 function checkAiRateLimit(userKey: string): boolean {
   const now = Date.now();
   const timestamps = (aiRateLimitMap.get(userKey) || []).filter((t) => now - t < aiRateWindowMs);
-  if (timestamps.length >= 6) {
+  if (timestamps.length >= 10) {
     aiRateLimitMap.set(userKey, timestamps);
     return false;
   }
@@ -163,6 +172,8 @@ function checkAiRateLimit(userKey: string): boolean {
   aiRateLimitMap.set(userKey, timestamps);
   return true;
 }
+
+const grammarExamplesCache = new Map<string, GrammarExampleSentence[]>();
 
 async function startServer() {
   const app = express();
@@ -443,6 +454,64 @@ async function startServer() {
       await supabaseSync.syncStory(story);
     }
     res.json({ story, usedFallback, note });
+  });
+
+  // Grammar Examples Generator (On-demand A1-C2 examples with caching & fallback)
+  app.post('/api/grammar/examples', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const user = req.user!;
+    const { topicId, focusType, contextPrompt, fresh } = req.body || {};
+    const validTopic = GRAMMAR_TOPICS.find((t) => t.id === topicId);
+    if (!validTopic) {
+      res.status(400).json({ error: 'Geçerli bir gramer konusu seçin.' });
+      return;
+    }
+
+    const allowedFocus: GrammarFocusType[] = ['mixed', 'positive', 'negative', 'question'];
+    const validFocus: GrammarFocusType = allowedFocus.includes(focusType as GrammarFocusType)
+      ? (focusType as GrammarFocusType)
+      : 'mixed';
+    const cleanPrompt =
+      typeof contextPrompt === 'string' ? contextPrompt.trim().slice(0, 100) : 'Günlük hayat';
+    const cacheKey = `${validTopic.id}::${validFocus}::${cleanPrompt.toLowerCase()}`;
+
+    if (!fresh && grammarExamplesCache.has(cacheKey)) {
+      res.json({
+        examples: grammarExamplesCache.get(cacheKey),
+        usedFallback: false,
+        fromCache: true,
+        note: 'Aynı konu için önbellekteki örnekler hızla getirildi.',
+      });
+      return;
+    }
+
+    if (!checkAiRateLimit(user.id)) {
+      const fallback =
+        validFocus === 'mixed'
+          ? validTopic.defaultExamples
+          : validTopic.defaultExamples.filter((ex) => ex.polarity === validFocus);
+      res.json({
+        examples: fallback.length > 0 ? fallback : validTopic.defaultExamples,
+        usedFallback: true,
+        note: 'Ücretsiz katman hız sınırı nedeniyle hazır konu örnekleri sunuldu.',
+      });
+      return;
+    }
+
+    const result = await generateGrammarExamples({
+      topicId: validTopic.id,
+      focusType: validFocus,
+      contextPrompt: cleanPrompt,
+    });
+
+    if (!result.usedFallback) {
+      grammarExamplesCache.set(cacheKey, result.examples);
+      if (grammarExamplesCache.size > 120) {
+        const firstKey = grammarExamplesCache.keys().next().value;
+        if (firstKey) grammarExamplesCache.delete(firstKey);
+      }
+    }
+
+    res.json(result);
   });
 
   // Word Lookup (Context-aware multi-meaning Turkish dictionary)

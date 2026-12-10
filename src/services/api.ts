@@ -1,5 +1,7 @@
 import {
   CEFRLevel,
+  GrammarExampleSentence,
+  GrammarFocusType,
   GroupLevelFocus,
   GroupMessage,
   Story,
@@ -102,6 +104,23 @@ export async function generateStory(payload: {
   fresh?: boolean;
 }): Promise<{ story: Story; usedFallback: boolean; fromCache?: boolean; note?: string }> {
   return apiFetch('/api/stories/generate', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function generateGrammarExamples(payload: {
+  topicId: string;
+  focusType: GrammarFocusType;
+  contextPrompt: string;
+  fresh?: boolean;
+}): Promise<{
+  examples: GrammarExampleSentence[];
+  usedFallback: boolean;
+  fromCache?: boolean;
+  note?: string;
+}> {
+  return apiFetch('/api/grammar/examples', {
     method: 'POST',
     body: JSON.stringify(payload),
   });

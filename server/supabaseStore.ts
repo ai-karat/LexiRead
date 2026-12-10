@@ -24,10 +24,14 @@ function normalizeSupabaseUrl(raw?: string): string | null {
 }
 
 const supabaseUrl = normalizeSupabaseUrl(process.env.SUPABASE_URL);
-const supabaseKey =
-  process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
-  process.env.SUPABASE_ANON_KEY?.trim() ||
-  '';
+const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || '';
+const anonKey = process.env.SUPABASE_ANON_KEY?.trim() || '';
+const supabaseKey = serviceRoleKey || anonKey;
+const usingServiceRole = Boolean(serviceRoleKey);
+
+function toAuthEmail(usernameLower: string): string {
+  return `${usernameLower}@users.lexiread.app`;
+}
 
 export const supabaseClient: SupabaseClient | null =
   supabaseUrl && supabaseKey
@@ -265,7 +269,7 @@ class SupabaseSyncManager {
   async ensureConnected(): Promise<boolean> {
     if (!supabaseClient) return false;
     if (this.schemaReady) return true;
-    if (Date.now() - this.lastProbeAt < 30_000) return false;
+    if (Date.now() - this.lastProbeAt < 5_000) return false;
     return this.init();
   }
 
@@ -280,12 +284,22 @@ class SupabaseSyncManager {
       supabaseClient.from('lexi_group_messages').select('*').order('created_at', { ascending: true }).limit(500),
     ]);
 
+    const remoteUserIds = new Set<string>();
     if (usersRes.data && Array.isArray(usersRes.data)) {
       for (const row of usersRes.data as DbUserRow[]) {
+        remoteUserIds.add(row.id);
         const existing = db.state.users[row.id];
         db.state.users[row.id] = this.rowToStoredUser(row, existing);
         db.state.usernameIndex[row.username_lower] = row.id;
       }
+    }
+
+    // Backfill any local-only users created before schema.sql was executed
+    const localOnlyUsers = Object.values(db.state.users).filter((u) => !remoteUserIds.has(u.id));
+    if (localOnlyUsers.length > 0) {
+      await supabaseClient
+        .from('lexi_users')
+        .upsert(localOnlyUsers.map((u) => this.storedUserToRow(u)), { onConflict: 'id' });
     }
 
     // Ensure curated seed stories exist in Supabase
@@ -395,15 +409,59 @@ class SupabaseSyncManager {
     level: CEFRLevel,
     fallbackUser: StoredUser
   ): Promise<{ user: StoredUser; conflict?: boolean }> {
+    let effectiveUser = fallbackUser;
+    const usernameLower = username.toLowerCase();
+    const authEmail = toAuthEmail(usernameLower);
+
+    // 1. Register in Supabase Auth (auth.users) so users appear in Authentication -> Users
+    if (supabaseClient) {
+      try {
+        if (usingServiceRole) {
+          const { data: authData, error: authErr } = await supabaseClient.auth.admin.createUser({
+            email: authEmail,
+            password,
+            email_confirm: true,
+            user_metadata: { username, display_name: displayName, level },
+          });
+          if (authErr && authErr.message.toLowerCase().includes('already')) {
+            return { user: fallbackUser, conflict: true };
+          }
+          if (authData?.user?.id) {
+            effectiveUser = { ...fallbackUser, id: authData.user.id };
+          }
+        } else {
+          const { data: authData, error: authErr } = await supabaseClient.auth.signUp({
+            email: authEmail,
+            password,
+            options: {
+              data: { username, display_name: displayName, level },
+            },
+          });
+          if (authErr) {
+            const msg = authErr.message.toLowerCase();
+            if (msg.includes('already registered') || msg.includes('already exists')) {
+              return { user: fallbackUser, conflict: true };
+            }
+            console.warn('Supabase auth.signUp note:', authErr.message);
+          } else if (authData?.user?.id) {
+            effectiveUser = { ...fallbackUser, id: authData.user.id };
+          }
+        }
+      } catch (err) {
+        console.warn('Supabase auth registration fallback:', err instanceof Error ? err.message : err);
+      }
+    }
+
+    // 2. Persist profile + credentials into Postgres tables when schema.sql is applied
     const ready = await this.ensureConnected();
     if (!ready || !supabaseClient) {
-      return { user: fallbackUser };
+      return { user: effectiveUser };
     }
 
     const { data, error } = await supabaseClient.rpc('lexi_register_account', {
-      p_user_id: fallbackUser.id,
+      p_user_id: effectiveUser.id,
       p_username: username,
-      p_username_lower: username.toLowerCase(),
+      p_username_lower: usernameLower,
       p_display_name: displayName,
       p_level: level,
       p_password: password,
@@ -412,16 +470,16 @@ class SupabaseSyncManager {
 
     if (error) {
       if (error.message.includes('USERNAME_EXISTS')) {
-        return { user: fallbackUser, conflict: true };
+        return { user: effectiveUser, conflict: true };
       }
-      console.warn('Supabase register fallback:', error.message);
-      return { user: fallbackUser };
+      console.warn('Supabase register RPC fallback:', error.message);
+      return { user: effectiveUser };
     }
 
     if (data && typeof data === 'object') {
-      const synced = this.rowToStoredUser(data as DbUserRow, fallbackUser);
+      const synced = this.rowToStoredUser(data as DbUserRow, effectiveUser);
       db.state.users[synced.id] = synced;
-      db.state.usernameIndex[username.toLowerCase()] = synced.id;
+      db.state.usernameIndex[usernameLower] = synced.id;
       const defaultGroup = db.state.groups['group-a1a2-club'];
       if (defaultGroup && !defaultGroup.memberIds.includes(synced.id)) {
         defaultGroup.memberIds.push(synced.id);
@@ -429,44 +487,81 @@ class SupabaseSyncManager {
       db.persist();
       return { user: synced };
     }
-    return { user: fallbackUser };
+    return { user: effectiveUser };
   }
 
   async verifyLogin(usernameLower: string, password: string): Promise<StoredUser | null> {
-    const ready = await this.ensureConnected();
-    if (!ready || !supabaseClient) return null;
+    if (supabaseClient) {
+      // Check Supabase Postgres RPC when schema is ready
+      const ready = await this.ensureConnected();
+      if (ready) {
+        const { data, error } = await supabaseClient.rpc('lexi_verify_account', {
+          p_username_lower: usernameLower,
+          p_password: password,
+        });
 
-    const { data, error } = await supabaseClient.rpc('lexi_verify_account', {
-      p_username_lower: usernameLower,
-      p_password: password,
-    });
+        if (!error && data) {
+          const row = data as DbUserRow;
+          const creds = hashPassword(password);
+          const hydrated = this.rowToStoredUser(row, {
+            ...(db.state.users[row.id] || {}),
+            id: row.id,
+            username: row.username,
+            displayName: row.display_name,
+            level: isValidCEFRLevel(row.level) ? row.level : 'A1',
+            totalPoints: row.total_points,
+            completedStoriesCount: row.completed_stories_count,
+            averageScore: row.average_score,
+            joinedGroupIds: row.joined_group_ids,
+            studiedWords: row.studied_words,
+            completedStories: row.completed_stories,
+            createdAt: row.created_at,
+            passwordHash: creds.hash,
+            passwordSalt: creds.salt,
+          });
+          db.state.users[hydrated.id] = hydrated;
+          db.state.usernameIndex[usernameLower] = hydrated.id;
+          db.persist();
+          return hydrated;
+        }
+      }
 
-    if (error || !data) {
-      return null;
+      // Fallback check against Supabase Auth when email confirmation is disabled
+      try {
+        const { data: authData, error: authErr } = await supabaseClient.auth.signInWithPassword({
+          email: toAuthEmail(usernameLower),
+          password,
+        });
+        if (!authErr && authData?.user) {
+          const meta = (authData.user.user_metadata || {}) as Record<string, unknown>;
+          const existing = db.state.users[authData.user.id];
+          const creds = hashPassword(password);
+          const profile: StoredUser = existing || {
+            id: authData.user.id,
+            username: typeof meta.username === 'string' ? meta.username : usernameLower,
+            displayName: typeof meta.display_name === 'string' ? meta.display_name : usernameLower,
+            level: isValidCEFRLevel(meta.level) ? meta.level : 'A1',
+            totalPoints: 0,
+            completedStoriesCount: 0,
+            averageScore: 0,
+            joinedGroupIds: ['group-a1a2-club'],
+            studiedWords: [],
+            completedStories: [],
+            createdAt: authData.user.created_at || new Date().toISOString(),
+            passwordHash: creds.hash,
+            passwordSalt: creds.salt,
+          };
+          db.state.users[profile.id] = profile;
+          db.state.usernameIndex[usernameLower] = profile.id;
+          db.persist();
+          return profile;
+        }
+      } catch {
+        // ignore and let caller return 401
+      }
     }
 
-    const row = data as DbUserRow;
-    const creds = hashPassword(password);
-    const hydrated = this.rowToStoredUser(row, {
-      ...(db.state.users[row.id] || {}),
-      id: row.id,
-      username: row.username,
-      displayName: row.display_name,
-      level: isValidCEFRLevel(row.level) ? row.level : 'A1',
-      totalPoints: row.total_points,
-      completedStoriesCount: row.completed_stories_count,
-      averageScore: row.average_score,
-      joinedGroupIds: row.joined_group_ids,
-      studiedWords: row.studied_words,
-      completedStories: row.completed_stories,
-      createdAt: row.created_at,
-      passwordHash: creds.hash,
-      passwordSalt: creds.salt,
-    });
-    db.state.users[hydrated.id] = hydrated;
-    db.state.usernameIndex[usernameLower] = hydrated.id;
-    db.persist();
-    return hydrated;
+    return null;
   }
 
   async syncUser(user: StoredUser): Promise<void> {

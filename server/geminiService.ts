@@ -2,15 +2,19 @@ import { GoogleGenAI, Type } from '@google/genai';
 import crypto from 'crypto';
 import {
   CEFRLevel,
+  GrammarExampleSentence,
+  GrammarFocusType,
+  GrammarPolarity,
   Story,
   WordLookupResult,
   WordMeaningEntry,
 } from '../src/types.ts';
 import { SEED_STORIES } from '../src/data/seedStories.ts';
 import { FALLBACK_DICTIONARY } from '../src/data/fallbackDictionary.ts';
+import { GRAMMAR_TOPICS } from '../src/data/grammarCurriculum.ts';
 
 const PRIMARY_MODEL = 'gemini-4-hydrogen';
-const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 
 const LEVEL_GUIDANCE: Record<
   CEFRLevel,
@@ -442,4 +446,127 @@ Provide:
     ],
     source: 'fallback',
   };
+}
+
+const grammarExamplesSchema = {
+  type: Type.OBJECT,
+  properties: {
+    examples: {
+      type: Type.ARRAY,
+      description: 'Exactly 4 simple, clear example sentences matching the requested grammar rule, CEFR level, and context.',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          polarity: {
+            type: Type.STRING,
+            description: 'Must be one of: positive, negative, question',
+          },
+          english: {
+            type: Type.STRING,
+            description: 'Clear natural English sentence following the grammar rule.',
+          },
+          turkish: {
+            type: Type.STRING,
+            description: 'Accurate, natural Turkish translation.',
+          },
+          grammarNote: {
+            type: Type.STRING,
+            description: 'Concise 1-sentence Turkish explanation highlighting subject, auxiliary verb, verb form, time, or place.',
+          },
+        },
+        required: ['polarity', 'english', 'turkish', 'grammarNote'],
+      },
+    },
+  },
+  required: ['examples'],
+};
+
+export async function generateGrammarExamples(params: {
+  topicId: string;
+  focusType: GrammarFocusType;
+  contextPrompt: string;
+}): Promise<{ examples: GrammarExampleSentence[]; usedFallback: boolean; note?: string }> {
+  const topic = GRAMMAR_TOPICS.find((t) => t.id === params.topicId) || GRAMMAR_TOPICS[0];
+  const cleanContext = params.contextPrompt.trim().slice(0, 100) || 'Günlük hayat';
+  const ai = getGeminiClient();
+
+  const fallbackExamples = (): GrammarExampleSentence[] => {
+    if (params.focusType === 'mixed') {
+      return topic.defaultExamples;
+    }
+    const filtered = topic.defaultExamples.filter((ex) => ex.polarity === params.focusType);
+    return filtered.length > 0 ? filtered : topic.defaultExamples;
+  };
+
+  if (!ai) {
+    return {
+      examples: fallbackExamples(),
+      usedFallback: true,
+      note: 'GEMINI_API_KEY tanımlı olmadığı için konu içi hazır örnekler gösterildi.',
+    };
+  }
+
+  const focusInstruction =
+    params.focusType === 'mixed'
+      ? 'Include a balanced mix of positive, negative, and question sentences (e.g. 2 positive, 1 negative, 1 question).'
+      : `ALL 4 sentences MUST be "${params.focusType}" form.`;
+
+  try {
+    const prompt = `
+Create 4 simple, crystal-clear English grammar example sentences for a Turkish learner:
+- Grammar Topic: ${topic.title} (${topic.turkishTitle})
+- CEFR Level: ${topic.level}
+- Formula: ${topic.formulaText} (${topic.auxiliaryInfoTr || ''})
+- Requested Theme / Situation: "${cleanContext}"
+- Sentence Focus: ${focusInstruction}
+- Keep vocabulary strictly appropriate for CEFR ${topic.level}, clear word order (Subject + Auxiliary + Verb + Object + Place + Time where natural), accurate Turkish translations, and a short beginner-friendly Turkish grammarNote per example.
+`;
+
+    const { result } = await callWithRetryAndFallback(async (model) => {
+      const response = await ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: grammarExamplesSchema,
+          systemInstruction:
+            'You are an experienced English-Turkish grammar instructor. Write clear, accurate examples with concise Turkish explanations.',
+        },
+      });
+      return JSON.parse((response.text ?? '{}').trim()) as { examples?: unknown[] };
+    });
+
+    if (!result || !Array.isArray(result.examples) || result.examples.length === 0) {
+      throw new Error('Invalid grammar examples payload');
+    }
+
+    const normalized: GrammarExampleSentence[] = result.examples.slice(0, 6).map((item) => {
+      const rec = item as Record<string, unknown>;
+      const pol: GrammarPolarity =
+        rec.polarity === 'negative'
+          ? 'negative'
+          : rec.polarity === 'question'
+            ? 'question'
+            : 'positive';
+      return {
+        polarity: pol,
+        english: String(rec.english || '').trim(),
+        turkish: String(rec.turkish || '').trim(),
+        grammarNote: String(rec.grammarNote || '').trim(),
+      };
+    }).filter((ex) => ex.english.length > 0 && ex.turkish.length > 0);
+
+    if (normalized.length === 0) {
+      throw new Error('Empty normalized grammar examples');
+    }
+
+    return { examples: normalized, usedFallback: false };
+  } catch (err) {
+    console.warn('Gemini grammar examples fallback triggered:', err instanceof Error ? err.message : err);
+    return {
+      examples: fallbackExamples(),
+      usedFallback: true,
+      note: 'AI kotası veya bağlantı gecikmesi nedeniyle konuya ait özenle hazırlanmış örnekler sunuldu.',
+    };
+  }
 }
