@@ -6,7 +6,7 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
-    base: '/ai-karat/LexiRead/',
+    base: '/LexiRead/',
     plugins: [
       react(),
       tailwindcss(),
