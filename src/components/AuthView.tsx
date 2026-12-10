@@ -222,8 +222,8 @@ export const AuthView: React.FC<AuthViewProps> = ({ onSuccess }) => {
                 </p>
                 <p>
                   <strong className="text-white">2. Kayıt ve Canlı Gruplar:</strong> Kullanıcı adıyla kayıt,
-                  profil verileri, kelime geçmişi ve grup sohbeti yerleşik kalıcı veritabanı + WebSocket sunucusu
-                  üzerinden ücretsiz ve kredi kartsız çalışır.
+                  profil verileri, kelime geçmişi ve grup sohbeti Supabase PostgreSQL &amp; Realtime altyapısı
+                  üzerinden ücretsiz katmanla ve kesintisiz yedek önbellekle çalışır.
                 </p>
               </div>
             )}

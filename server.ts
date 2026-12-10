@@ -15,6 +15,7 @@ import {
   verifyPassword,
 } from './server/store.ts';
 import { generateStoryForLevel, lookupWordWithAI } from './server/geminiService.ts';
+import { supabaseSync } from './server/supabaseStore.ts';
 import { CEFRLevel, GroupLevelFocus, GroupMessage, isValidCEFRLevel, StudyGroup } from './src/types.ts';
 
 const PORT = 3000;
@@ -233,17 +234,35 @@ async function startServer() {
     });
   });
 
+  await supabaseSync.init((event) => {
+    if (event.type === 'chat:message' && event.message) {
+      broadcastToGroup(event.groupId, {
+        type: 'chat:message',
+        groupId: event.groupId,
+        message: event.message,
+      });
+    } else if (event.type === 'group:leaderboard_update' && event.group) {
+      broadcastToGroup(event.groupId, {
+        type: 'group:leaderboard_update',
+        groupId: event.groupId,
+        group: event.group,
+      });
+    }
+  });
+
   // Health check
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
+      supabaseConfigured: supabaseSync.configured,
+      supabaseSchemaReady: supabaseSync.schemaReady,
       storiesCount: db.state.stories.length,
     });
   });
 
   // Auth routes
-  app.post('/api/auth/register', (req: Request, res: Response) => {
+  app.post('/api/auth/register', async (req: Request, res: Response) => {
     const { username, password, displayName, level } = req.body || {};
     if (typeof username !== 'string' || !/^[a-zA-Z0-9_.-]{3,24}$/.test(username.trim())) {
       res.status(400).json({ error: 'Kullanıcı adı 3-24 karakter olmalı ve yalnızca harf, rakam veya _.- içermelidir.' });
@@ -285,20 +304,33 @@ async function startServer() {
       passwordSalt: salt,
     };
 
-    db.state.users[userId] = newUser;
-    db.state.usernameIndex[lower] = userId;
+    const supaReg = await supabaseSync.registerUser(
+      cleanUsername,
+      password,
+      cleanDisplay,
+      chosenLevel,
+      newUser
+    );
+    if (supaReg.conflict) {
+      res.status(409).json({ error: 'Bu kullanıcı adı zaten alınmış.' });
+      return;
+    }
+
+    const finalUser = supaReg.user;
+    db.state.users[finalUser.id] = finalUser;
+    db.state.usernameIndex[lower] = finalUser.id;
     const defaultGroup = db.state.groups['group-a1a2-club'];
-    if (defaultGroup && !defaultGroup.memberIds.includes(userId)) {
-      defaultGroup.memberIds.push(userId);
+    if (defaultGroup && !defaultGroup.memberIds.includes(finalUser.id)) {
+      defaultGroup.memberIds.push(finalUser.id);
     }
     db.persist();
 
-    const token = createToken(userId);
+    const token = createToken(finalUser.id);
     setSessionCookie(req, res, token);
-    res.status(201).json({ token, user: toPublicProfile(newUser) });
+    res.status(201).json({ token, user: toPublicProfile(finalUser) });
   });
 
-  app.post('/api/auth/login', (req: Request, res: Response) => {
+  app.post('/api/auth/login', async (req: Request, res: Response) => {
     const { username, password } = req.body || {};
     if (typeof username !== 'string' || typeof password !== 'string') {
       res.status(400).json({ error: 'Kullanıcı adı ve şifre zorunludur.' });
@@ -306,12 +338,25 @@ async function startServer() {
     }
     const lower = username.trim().toLowerCase();
     const userId = db.state.usernameIndex[lower];
-    if (!userId) {
-      res.status(401).json({ error: 'Kullanıcı adı veya şifre hatalı.' });
-      return;
+    let user = userId ? db.state.users[userId] : undefined;
+    let authenticated = false;
+
+    if (
+      user &&
+      user.passwordHash &&
+      user.passwordSalt &&
+      verifyPassword(password, user.passwordHash, user.passwordSalt)
+    ) {
+      authenticated = true;
+    } else {
+      const supaUser = await supabaseSync.verifyLogin(lower, password);
+      if (supaUser) {
+        user = supaUser;
+        authenticated = true;
+      }
     }
-    const user = db.state.users[userId];
-    if (!user || !verifyPassword(password, user.passwordHash, user.passwordSalt)) {
+
+    if (!user || !authenticated) {
       res.status(401).json({ error: 'Kullanıcı adı veya şifre hatalı.' });
       return;
     }
@@ -329,7 +374,7 @@ async function startServer() {
     res.json({ user: toPublicProfile(req.user!) });
   });
 
-  app.patch('/api/profile', requireAuth, (req: AuthedRequest, res: Response) => {
+  app.patch('/api/profile', requireAuth, async (req: AuthedRequest, res: Response) => {
     const user = req.user!;
     const { displayName, level } = req.body || {};
     if (typeof displayName === 'string' && displayName.trim().length > 0) {
@@ -339,6 +384,7 @@ async function startServer() {
       user.level = level;
     }
     db.persist();
+    await supabaseSync.syncUser(user);
     res.json({ user: toPublicProfile(user) });
   });
 
@@ -394,6 +440,7 @@ async function startServer() {
         db.state.stories = db.state.stories.slice(0, 60);
       }
       db.persist();
+      await supabaseSync.syncStory(story);
     }
     res.json({ story, usedFallback, note });
   });
@@ -456,6 +503,7 @@ async function startServer() {
       if (lookupResult.source === 'gemini') {
         db.state.wordCache[cacheKey] = lookupResult;
         db.persist();
+        await supabaseSync.syncWordCache(cacheKey, cleanWord, lookupResult);
       }
     }
 
@@ -490,6 +538,7 @@ async function startServer() {
         req.user.studiedWords = req.user.studiedWords.slice(0, 200);
       }
       db.persist();
+      await supabaseSync.syncUser(req.user);
       updatedUser = toPublicProfile(req.user);
     }
 
@@ -497,7 +546,7 @@ async function startServer() {
   });
 
   // Submit fill-in-the-blank + optional comprehension for 0-100 scoring
-  app.post('/api/stories/:storyId/submit', requireAuth, (req: AuthedRequest, res: Response) => {
+  app.post('/api/stories/:storyId/submit', requireAuth, async (req: AuthedRequest, res: Response) => {
     const user = req.user!;
     const { storyId } = req.params;
     const story = db.state.stories.find((s) => s.id === storyId);
@@ -561,6 +610,7 @@ async function startServer() {
     }
     computeUserStats(user);
     db.persist();
+    await supabaseSync.syncUser(user);
 
     // Notify joined groups in real time about leaderboard update
     for (const groupId of user.joinedGroupIds) {
@@ -594,7 +644,7 @@ async function startServer() {
     res.json({ groups });
   });
 
-  app.post('/api/groups', requireAuth, (req: AuthedRequest, res: Response) => {
+  app.post('/api/groups', requireAuth, async (req: AuthedRequest, res: Response) => {
     const user = req.user!;
     const { name, description, levelFocus } = req.body || {};
     if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 50) {
@@ -640,6 +690,7 @@ async function startServer() {
       user.joinedGroupIds.push(groupId);
     }
     db.persist();
+    await Promise.all([supabaseSync.syncGroup(newGroup), supabaseSync.syncUser(user)]);
 
     for (const client of wsClients) {
       if (client.userId === user.id) {
@@ -650,7 +701,7 @@ async function startServer() {
     res.status(201).json({ group: buildGroupView(newGroup), user: toPublicProfile(user) });
   });
 
-  app.post('/api/groups/join', requireAuth, (req: AuthedRequest, res: Response) => {
+  app.post('/api/groups/join', requireAuth, async (req: AuthedRequest, res: Response) => {
     const user = req.user!;
     const { groupId, inviteCode } = req.body || {};
 
@@ -674,6 +725,7 @@ async function startServer() {
       user.joinedGroupIds.push(targetGroup.id);
     }
     db.persist();
+    await Promise.all([supabaseSync.syncGroup(targetGroup), supabaseSync.syncUser(user)]);
 
     for (const client of wsClients) {
       if (client.userId === user.id) {
@@ -691,7 +743,7 @@ async function startServer() {
     res.json({ group: groupView, user: toPublicProfile(user) });
   });
 
-  app.get('/api/groups/:groupId/messages', requireAuth, (req: AuthedRequest, res: Response) => {
+  app.get('/api/groups/:groupId/messages', requireAuth, async (req: AuthedRequest, res: Response) => {
     const user = req.user!;
     const groupId = String(req.params.groupId);
     const group = db.state.groups[groupId];
@@ -703,11 +755,12 @@ async function startServer() {
       res.status(403).json({ error: 'Mesajları görmek için önce gruba katılmalısınız.' });
       return;
     }
-    const messages = (db.state.groupMessages[groupId] || []).slice(-100);
+    const remoteMessages = await supabaseSync.fetchLatestGroupMessages(groupId);
+    const messages = (remoteMessages ?? db.state.groupMessages[groupId] ?? []).slice(-100);
     res.json({ messages });
   });
 
-  app.post('/api/groups/:groupId/messages', requireAuth, (req: AuthedRequest, res: Response) => {
+  app.post('/api/groups/:groupId/messages', requireAuth, async (req: AuthedRequest, res: Response) => {
     const user = req.user!;
     const groupId = String(req.params.groupId);
     const group = db.state.groups[groupId];
@@ -754,6 +807,7 @@ async function startServer() {
       db.state.groupMessages[groupId] = db.state.groupMessages[groupId].slice(-200);
     }
     db.persist();
+    await supabaseSync.syncGroupMessage(message);
 
     broadcastToGroup(groupId, {
       type: 'chat:message',
