@@ -2,6 +2,7 @@ import {
   CEFRLevel,
   GrammarExampleSentence,
   GrammarFocusType,
+  GrammarPracticeSet,
   GroupLevelFocus,
   GroupMessage,
   Story,
@@ -121,6 +122,17 @@ export async function generateGrammarExamples(payload: {
   note?: string;
 }> {
   return apiFetch('/api/grammar/examples', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function generateGrammarPractice(payload: {
+  topicId: string;
+  contextPrompt: string;
+  fresh?: boolean;
+}): Promise<GrammarPracticeSet & { fromCache?: boolean }> {
+  return apiFetch('/api/grammar/practice', {
     method: 'POST',
     body: JSON.stringify(payload),
   });

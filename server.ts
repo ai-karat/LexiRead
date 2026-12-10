@@ -14,13 +14,20 @@ import {
   toPublicProfile,
   verifyPassword,
 } from './server/store.ts';
-import { generateGrammarExamples, generateStoryForLevel, lookupWordWithAI } from './server/geminiService.ts';
+import {
+  generateGrammarExamples,
+  generateGrammarPractice,
+  generateStoryForLevel,
+  getFallbackGrammarPractice,
+  lookupWordWithAI,
+} from './server/geminiService.ts';
 import { supabaseSync } from './server/supabaseStore.ts';
 import { GRAMMAR_TOPICS } from './src/data/grammarCurriculum.ts';
 import {
   CEFRLevel,
   GrammarExampleSentence,
   GrammarFocusType,
+  GrammarPracticeSet,
   GroupLevelFocus,
   GroupMessage,
   isValidCEFRLevel,
@@ -174,6 +181,7 @@ function checkAiRateLimit(userKey: string): boolean {
 }
 
 const grammarExamplesCache = new Map<string, GrammarExampleSentence[]>();
+const grammarPracticeCache = new Map<string, GrammarPracticeSet>();
 
 async function startServer() {
   const app = express();
@@ -508,6 +516,56 @@ async function startServer() {
       if (grammarExamplesCache.size > 120) {
         const firstKey = grammarExamplesCache.keys().next().value;
         if (firstKey) grammarExamplesCache.delete(firstKey);
+      }
+    }
+
+    res.json(result);
+  });
+
+  // Grammar Practice Generator (Interactive fill-in-the-blank + Q&A panels)
+  app.post('/api/grammar/practice', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const user = req.user!;
+    const { topicId, contextPrompt, fresh } = req.body || {};
+    const validTopic = GRAMMAR_TOPICS.find((t) => t.id === topicId);
+    if (!validTopic) {
+      res.status(400).json({ error: 'Geçerli bir gramer konusu seçin.' });
+      return;
+    }
+
+    const cleanPrompt =
+      typeof contextPrompt === 'string' ? contextPrompt.trim().slice(0, 100) : 'Günlük hayat';
+    const cacheKey = `${validTopic.id}::${cleanPrompt.toLowerCase()}`;
+
+    if (!fresh && grammarPracticeCache.has(cacheKey)) {
+      const cached = grammarPracticeCache.get(cacheKey)!;
+      res.json({
+        ...cached,
+        fromCache: true,
+        note: 'Aynı konu için önbellekteki aktif etkinlik hızla getirildi.',
+      });
+      return;
+    }
+
+    if (!checkAiRateLimit(user.id)) {
+      res.json(
+        getFallbackGrammarPractice(
+          validTopic.id,
+          'Ücretsiz katman hız sınırı nedeniyle konuya özel hazır etkinlik seti sunuldu.'
+        )
+      );
+      return;
+    }
+
+    const result = await generateGrammarPractice({
+      topicId: validTopic.id,
+      contextPrompt: cleanPrompt,
+    });
+
+    if (!result.usedFallback) {
+      grammarPracticeCache.set(cacheKey, result);
+      if (grammarPracticeCache.size > 120) {
+        const firstKey = grammarPracticeCache.keys().next().value;
+        if (firstKey) grammarPracticeCache.delete(firstKey);
       }
     }
 

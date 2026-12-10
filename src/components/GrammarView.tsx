@@ -4,11 +4,17 @@ import {
   BookOpenCheck,
   CheckCircle2,
   ChevronRight,
+  ClipboardCheck,
   HelpCircle,
+  MessageSquareMore,
   MinusCircle,
+  PenLine,
   RefreshCw,
+  RotateCcw,
   Table2,
   Volume2,
+  X,
+  XCircle,
 } from 'lucide-react';
 import {
   CEFR_LABELS,
@@ -17,10 +23,11 @@ import {
   GrammarExampleSentence,
   GrammarFocusType,
   GrammarFormulaSegment,
+  GrammarPracticeSet,
   GrammarTopic,
 } from '../types.ts';
 import { GRAMMAR_TOPICS } from '../data/grammarCurriculum.ts';
-import { generateGrammarExamples } from '../services/api.ts';
+import { generateGrammarExamples, generateGrammarPractice } from '../services/api.ts';
 
 interface GrammarViewProps {
   userLevel: CEFRLevel;
@@ -75,6 +82,20 @@ export const GrammarView: React.FC<GrammarViewProps> = ({ userLevel }) => {
   >({});
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
+
+  // Active exercise (Boşluk Doldurma + Soru-Cevap panels) state per topic
+  const [practiceOpenByTopic, setPracticeOpenByTopic] = useState<Record<string, boolean>>({});
+  const [practiceByTopic, setPracticeByTopic] = useState<Record<string, GrammarPracticeSet>>({});
+  const [practiceLoading, setPracticeLoading] = useState(false);
+  const [practiceError, setPracticeError] = useState<string | null>(null);
+  const [activePanelTab, setActivePanelTab] = useState<'all' | 'blanks' | 'qa'>('all');
+  const [blankAnswersByTopic, setBlankAnswersByTopic] = useState<
+    Record<string, Record<string, string>>
+  >({});
+  const [qaAnswersByTopic, setQaAnswersByTopic] = useState<
+    Record<string, Record<string, string>>
+  >({});
+  const [practiceCheckedByTopic, setPracticeCheckedByTopic] = useState<Record<string, boolean>>({});
 
   const filteredTopics = useMemo(() => {
     if (levelFilter === 'ALL') return GRAMMAR_TOPICS;
@@ -140,6 +161,106 @@ export const GrammarView: React.FC<GrammarViewProps> = ({ userLevel }) => {
 
   const activeExampleState = generatedByTopic[activeTopic.id];
   const displayedExamples = activeExampleState?.examples || activeTopic.defaultExamples;
+
+  const isPracticeOpen = Boolean(practiceOpenByTopic[activeTopic.id]);
+  const activePractice = practiceByTopic[activeTopic.id];
+  const activeBlankAnswers = blankAnswersByTopic[activeTopic.id] || {};
+  const activeQaAnswers = qaAnswersByTopic[activeTopic.id] || {};
+  const isPracticeChecked = Boolean(practiceCheckedByTopic[activeTopic.id]);
+
+  const loadPracticeForTopic = async (fresh = false) => {
+    setPracticeError(null);
+    setPracticeLoading(true);
+    try {
+      const data = await generateGrammarPractice({
+        topicId: activeTopic.id,
+        contextPrompt: contextPrompt.trim() || 'Günlük hayat',
+        fresh,
+      });
+      setPracticeByTopic((prev) => ({
+        ...prev,
+        [activeTopic.id]: data,
+      }));
+      setBlankAnswersByTopic((prev) => ({
+        ...prev,
+        [activeTopic.id]: {},
+      }));
+      setQaAnswersByTopic((prev) => ({
+        ...prev,
+        [activeTopic.id]: {},
+      }));
+      setPracticeCheckedByTopic((prev) => ({
+        ...prev,
+        [activeTopic.id]: false,
+      }));
+    } catch (err) {
+      setPracticeError(err instanceof Error ? err.message : 'Aktif etkinlik oluşturulamadı.');
+    } finally {
+      setPracticeLoading(false);
+    }
+  };
+
+  const handleTogglePracticeArea = async () => {
+    if (isPracticeOpen) {
+      setPracticeOpenByTopic((prev) => ({ ...prev, [activeTopic.id]: false }));
+      return;
+    }
+    setPracticeOpenByTopic((prev) => ({ ...prev, [activeTopic.id]: true }));
+    if (!activePractice) {
+      await loadPracticeForTopic(false);
+    }
+  };
+
+  const handleSelectBlankOption = (blankId: string, option: string) => {
+    if (isPracticeChecked) return;
+    setBlankAnswersByTopic((prev) => ({
+      ...prev,
+      [activeTopic.id]: {
+        ...(prev[activeTopic.id] || {}),
+        [blankId]: option,
+      },
+    }));
+  };
+
+  const handleSelectQaOption = (qaId: string, option: string) => {
+    if (isPracticeChecked) return;
+    setQaAnswersByTopic((prev) => ({
+      ...prev,
+      [activeTopic.id]: {
+        ...(prev[activeTopic.id] || {}),
+        [qaId]: option,
+      },
+    }));
+  };
+
+  const handleResetPracticeAttempt = () => {
+    setBlankAnswersByTopic((prev) => ({ ...prev, [activeTopic.id]: {} }));
+    setQaAnswersByTopic((prev) => ({ ...prev, [activeTopic.id]: {} }));
+    setPracticeCheckedByTopic((prev) => ({ ...prev, [activeTopic.id]: false }));
+  };
+
+  const practiceStats = useMemo(() => {
+    if (!activePractice) {
+      return { total: 0, answered: 0, correct: 0, score: 0 };
+    }
+    const total = activePractice.fillBlanks.length + activePractice.qaItems.length;
+    const answeredBlanks = activePractice.fillBlanks.filter((b) => Boolean(activeBlankAnswers[b.id])).length;
+    const answeredQa = activePractice.qaItems.filter((q) => Boolean(activeQaAnswers[q.id])).length;
+    const correctBlanks = activePractice.fillBlanks.filter(
+      (b) => (activeBlankAnswers[b.id] || '').trim().toLowerCase() === b.answer.trim().toLowerCase()
+    ).length;
+    const correctQa = activePractice.qaItems.filter(
+      (q) => (activeQaAnswers[q.id] || '').trim() === q.correctAnswer.trim()
+    ).length;
+    const correct = correctBlanks + correctQa;
+    const score = total > 0 ? Math.round((correct / total) * 100) : 0;
+    return {
+      total,
+      answered: answeredBlanks + answeredQa,
+      correct,
+      score,
+    };
+  }, [activePractice, activeBlankAnswers, activeQaAnswers]);
 
   return (
     <div className="space-y-6 pb-8">
@@ -677,7 +798,457 @@ export const GrammarView: React.FC<GrammarViewProps> = ({ userLevel }) => {
                     );
                   })}
                 </div>
+
+                {/* Trigger CTA inside Examples Section */}
+                <div className="pt-3 border-t border-white/[0.06] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-bold text-white">
+                      Bu Örneklerle Aktif Alıştırma Yap
+                    </p>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      {activeTopic.title} konusuna özel boşluk doldurma ve soru-cevap panellerini açın.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleTogglePracticeArea}
+                    className={`min-h-[46px] px-5 rounded-[18px] text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                      isPracticeOpen
+                        ? 'metric-bar-teal text-teal-100'
+                        : 'btn-primary-soft'
+                    }`}
+                  >
+                    <ClipboardCheck className="w-4 h-4 shrink-0" />
+                    <span>
+                      {isPracticeOpen
+                        ? 'Aktif Etkinliği Gizle'
+                        : 'Aktif Etkinlik Yap (Boşluk Doldurma & Soru-Cevap)'}
+                    </span>
+                  </button>
+                </div>
               </section>
+
+              {/* 4. Active Interactive Practice Panels (Boşluk Doldurma + Soru-Cevap) */}
+              {isPracticeOpen && (
+                <section className="surface-panel rounded-[28px] p-5 sm:p-6 space-y-5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-teal-300 font-semibold">
+                        <span>Aktif Etkinlik Alanı</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-num">{activeTopic.level}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{activeTopic.title}</span>
+                      </div>
+                      <h3 className="text-lg font-bold text-white mt-0.5">
+                        Boşluk Doldurma ve Soru-Cevap Panelleri
+                      </h3>
+                    </div>
+
+                    <div className="flex items-center gap-2 self-start sm:self-auto">
+                      <button
+                        type="button"
+                        disabled={practiceLoading}
+                        onClick={() => loadPracticeForTopic(true)}
+                        className="min-h-[42px] px-4 rounded-[16px] surface-tile text-xs font-semibold text-slate-200 hover:text-white inline-flex items-center gap-2 cursor-pointer disabled:opacity-55"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${practiceLoading ? 'animate-spin' : ''}`} />
+                        <span>Yeni Etkinlik Üret</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPracticeOpenByTopic((prev) => ({ ...prev, [activeTopic.id]: false }))
+                        }
+                        aria-label="Aktif etkinlik alanını kapat"
+                        className="w-10 h-10 rounded-full btn-circle flex items-center justify-center text-slate-300 hover:text-white cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Panel Switcher */}
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-1 p-1 surface-inset rounded-[16px]">
+                      {(
+                        [
+                          { key: 'all', label: 'Tüm Paneller' },
+                          { key: 'blanks', label: 'Boşluk Doldurma' },
+                          { key: 'qa', label: 'Soru - Cevap' },
+                        ] as { key: 'all' | 'blanks' | 'qa'; label: string }[]
+                      ).map((tab) => (
+                        <button
+                          key={tab.key}
+                          type="button"
+                          onClick={() => setActivePanelTab(tab.key)}
+                          className={`min-h-[36px] px-3.5 rounded-[12px] text-xs font-semibold transition-all cursor-pointer ${
+                            activePanelTab === tab.key
+                              ? 'surface-tile text-white'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {activePractice && (
+                      <span className="text-xs font-medium text-slate-400 font-num">
+                        Yanıtlanan: {practiceStats.answered} / {practiceStats.total}
+                      </span>
+                    )}
+                  </div>
+
+                  {practiceError && (
+                    <div className="p-3.5 rounded-[18px] metric-bar-rose text-xs text-rose-200">
+                      {practiceError}
+                    </div>
+                  )}
+
+                  {activePractice?.note && !practiceLoading && (
+                    <p className="text-xs text-amber-300">{activePractice.note}</p>
+                  )}
+
+                  {practiceLoading ? (
+                    <div className="surface-inset rounded-[22px] p-8 flex flex-col items-center justify-center gap-3 text-center">
+                      <RefreshCw className="w-6 h-6 text-teal-300 animate-spin" />
+                      <p className="text-sm font-semibold text-white">
+                        {activeTopic.title} için boşluk doldurma ve soru-cevap etkinlikleri hazırlanıyor...
+                      </p>
+                      <p className="text-xs text-slate-400">
+                        Seçili tema ve zaman kuralına göre sorular oluşturuluyor.
+                      </p>
+                    </div>
+                  ) : activePractice ? (
+                    <div className="space-y-6">
+                      {/* Panel 1: Boşluk Doldurma */}
+                      {(activePanelTab === 'all' || activePanelTab === 'blanks') && (
+                        <div className="surface-inset rounded-[24px] p-4 sm:p-5 space-y-4">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <PenLine className="w-4 h-4 text-teal-300" />
+                              <h4 className="text-sm font-bold text-white">
+                                Panel 1 · Boşluk Doldurma
+                              </h4>
+                            </div>
+                            <span className="text-xs text-slate-400 font-num">
+                              {activePractice.fillBlanks.length} Soru
+                            </span>
+                          </div>
+
+                          <div className="space-y-3.5">
+                            {activePractice.fillBlanks.map((blank, idx) => {
+                              const selected = activeBlankAnswers[blank.id];
+                              const isCorrect =
+                                selected?.trim().toLowerCase() === blank.answer.trim().toLowerCase();
+                              const fullSentence = `${blank.sentenceBefore}${blank.answer}${blank.sentenceAfter}`;
+
+                              return (
+                                <div
+                                  key={blank.id}
+                                  className="surface-tile rounded-[20px] p-4 space-y-3"
+                                >
+                                  <div className="flex items-start justify-between gap-3">
+                                    <div className="space-y-1 min-w-0">
+                                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                                        <span className="font-num font-bold text-teal-300">
+                                          0{idx + 1}.
+                                        </span>
+                                        <span>{blank.hintTr}</span>
+                                      </div>
+
+                                      <p className="text-base font-semibold text-white leading-relaxed pt-1">
+                                        <span>{blank.sentenceBefore}</span>
+                                        <span
+                                          className={`inline-flex items-center px-2.5 py-0.5 mx-1 rounded-[10px] font-bold transition-colors ${
+                                            isPracticeChecked
+                                              ? isCorrect
+                                                ? 'metric-bar-lime text-lime-200'
+                                                : 'metric-bar-rose text-rose-200'
+                                              : selected
+                                                ? 'metric-bar-teal text-teal-200'
+                                                : 'surface-inset text-amber-300'
+                                          }`}
+                                        >
+                                          {selected || '_____'}
+                                        </span>
+                                        <span>{blank.sentenceAfter}</span>
+                                      </p>
+                                    </div>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => speakEnglish(fullSentence)}
+                                      aria-label="Tamamlanmış cümleyi dinle"
+                                      className="w-9 h-9 rounded-full btn-circle flex items-center justify-center text-slate-300 hover:text-white shrink-0 cursor-pointer"
+                                    >
+                                      <Volume2 className="w-4 h-4" />
+                                    </button>
+                                  </div>
+
+                                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                    {blank.options.map((opt) => {
+                                      const isSelected = selected === opt;
+                                      const isRightOpt =
+                                        opt.trim().toLowerCase() === blank.answer.trim().toLowerCase();
+
+                                      let btnStyle =
+                                        'surface-inset text-slate-200 hover:text-white hover:bg-white/[0.06]';
+                                      if (isPracticeChecked) {
+                                        if (isRightOpt) {
+                                          btnStyle = 'metric-bar-lime text-lime-100 font-bold';
+                                        } else if (isSelected) {
+                                          btnStyle = 'metric-bar-rose text-rose-100 font-semibold';
+                                        } else {
+                                          btnStyle = 'surface-inset text-slate-500';
+                                        }
+                                      } else if (isSelected) {
+                                        btnStyle = 'metric-bar-teal text-teal-100 font-bold';
+                                      }
+
+                                      return (
+                                        <button
+                                          key={opt}
+                                          type="button"
+                                          disabled={isPracticeChecked}
+                                          onClick={() => handleSelectBlankOption(blank.id, opt)}
+                                          className={`min-h-[44px] px-3 rounded-[14px] text-xs sm:text-sm transition-all cursor-pointer disabled:cursor-default ${btnStyle}`}
+                                        >
+                                          {opt}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+
+                                  {isPracticeChecked && (
+                                    <div
+                                      className={`rounded-[16px] p-3 text-xs space-y-1 ${
+                                        isCorrect ? 'metric-bar-lime' : 'metric-bar-rose'
+                                      }`}
+                                    >
+                                      <div className="flex items-center gap-1.5 font-bold">
+                                        {isCorrect ? (
+                                          <>
+                                            <CheckCircle2 className="w-4 h-4 text-lime-300 shrink-0" />
+                                            <span className="text-lime-200">Doğru</span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <XCircle className="w-4 h-4 text-rose-300 shrink-0" />
+                                            <span className="text-rose-200">
+                                              Yanlış · Doğru cevap: {blank.answer}
+                                            </span>
+                                          </>
+                                        )}
+                                      </div>
+                                      <p className="text-slate-100 leading-relaxed">
+                                        {blank.explanationTr}
+                                      </p>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Panel 2: Soru - Cevap */}
+                      {(activePanelTab === 'all' || activePanelTab === 'qa') && (
+                        <div className="surface-inset rounded-[24px] p-4 sm:p-5 space-y-4">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <MessageSquareMore className="w-4 h-4 text-amber-300" />
+                              <h4 className="text-sm font-bold text-white">
+                                Panel 2 · Soru - Cevap
+                              </h4>
+                            </div>
+                            <span className="text-xs text-slate-400 font-num">
+                              {activePractice.qaItems.length} Soru
+                            </span>
+                          </div>
+
+                          <div className="space-y-3.5">
+                            {activePractice.qaItems.map((qa, idx) => {
+                              const selected = activeQaAnswers[qa.id];
+                              const isCorrect =
+                                selected?.trim() === qa.correctAnswer.trim();
+
+                              return (
+                                <div
+                                  key={qa.id}
+                                  className="surface-tile rounded-[20px] p-4 space-y-3"
+                                >
+                                  <div className="flex items-start justify-between gap-3">
+                                    <div className="space-y-1 min-w-0">
+                                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                                        <span className="font-num font-bold text-amber-300">
+                                          0{idx + 1}.
+                                        </span>
+                                        <span>{qa.promptTr}</span>
+                                      </div>
+                                      <p className="text-base font-bold text-white leading-snug pt-0.5">
+                                        {qa.question}
+                                      </p>
+                                    </div>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => speakEnglish(qa.question)}
+                                      aria-label="Soruyu sesli dinle"
+                                      className="w-9 h-9 rounded-full btn-circle flex items-center justify-center text-slate-300 hover:text-white shrink-0 cursor-pointer"
+                                    >
+                                      <Volume2 className="w-4 h-4" />
+                                    </button>
+                                  </div>
+
+                                  <div className="space-y-2">
+                                    {qa.options.map((opt, optIdx) => {
+                                      const isSelected = selected === opt;
+                                      const isRightOpt =
+                                        opt.trim() === qa.correctAnswer.trim();
+                                      const letter = String.fromCharCode(65 + optIdx);
+
+                                      let optStyle =
+                                        'surface-inset text-slate-200 hover:text-white hover:bg-white/[0.06]';
+                                      if (isPracticeChecked) {
+                                        if (isRightOpt) {
+                                          optStyle = 'metric-bar-lime text-lime-100 font-semibold';
+                                        } else if (isSelected) {
+                                          optStyle = 'metric-bar-rose text-rose-100 font-semibold';
+                                        } else {
+                                          optStyle = 'surface-inset text-slate-500';
+                                        }
+                                      } else if (isSelected) {
+                                        optStyle = 'metric-bar-teal text-teal-100 font-semibold';
+                                      }
+
+                                      return (
+                                        <button
+                                          key={opt}
+                                          type="button"
+                                          disabled={isPracticeChecked}
+                                          onClick={() => handleSelectQaOption(qa.id, opt)}
+                                          className={`w-full min-h-[44px] px-4 py-2.5 rounded-[16px] text-left text-xs sm:text-sm flex items-center justify-between gap-3 transition-all cursor-pointer disabled:cursor-default ${optStyle}`}
+                                        >
+                                          <span className="flex items-center gap-2.5 min-w-0">
+                                            <span className="font-num text-xs font-bold text-slate-400 shrink-0">
+                                              {letter}.
+                                            </span>
+                                            <span>{opt}</span>
+                                          </span>
+                                          {isPracticeChecked && isRightOpt && (
+                                            <CheckCircle2 className="w-4 h-4 text-lime-300 shrink-0" />
+                                          )}
+                                          {isPracticeChecked && isSelected && !isRightOpt && (
+                                            <XCircle className="w-4 h-4 text-rose-300 shrink-0" />
+                                          )}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+
+                                  {isPracticeChecked && (
+                                    <div
+                                      className={`rounded-[16px] p-3 text-xs space-y-1 ${
+                                        isCorrect ? 'metric-bar-lime' : 'metric-bar-rose'
+                                      }`}
+                                    >
+                                      <div className="flex items-center gap-1.5 font-bold">
+                                        {isCorrect ? (
+                                          <>
+                                            <CheckCircle2 className="w-4 h-4 text-lime-300 shrink-0" />
+                                            <span className="text-lime-200">Doğru Yanıt</span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <XCircle className="w-4 h-4 text-rose-300 shrink-0" />
+                                            <span className="text-rose-200">
+                                              Yanlış · Doğru yanıt: {qa.correctAnswer}
+                                            </span>
+                                          </>
+                                        )}
+                                      </div>
+                                      <p className="text-slate-100 leading-relaxed">
+                                        {qa.explanationTr}
+                                      </p>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Evaluation & Score Bar */}
+                      {!isPracticeChecked ? (
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                          <p className="text-xs text-slate-400">
+                            {practiceStats.answered === practiceStats.total
+                              ? 'Tüm sorular yanıtlandı, cevaplarınızı kontrol edebilirsiniz.'
+                              : `Şimdiye kadar ${practiceStats.answered} / ${practiceStats.total} soru yanıtlandı.`}
+                          </p>
+                          <button
+                            type="button"
+                            disabled={practiceStats.answered === 0}
+                            onClick={() =>
+                              setPracticeCheckedByTopic((prev) => ({
+                                ...prev,
+                                [activeTopic.id]: true,
+                              }))
+                            }
+                            className="min-h-[46px] px-6 rounded-[18px] btn-primary-soft disabled:opacity-50 text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>Cevapları Kontrol Et</span>
+                          </button>
+                        </div>
+                      ) : (
+                        <div
+                          className={`rounded-[22px] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                            practiceStats.score >= 70
+                              ? 'metric-bar-lime'
+                              : practiceStats.score >= 40
+                                ? 'metric-bar-teal'
+                                : 'metric-bar-rose'
+                          }`}
+                        >
+                          <div className="space-y-1">
+                            <p className="text-xs font-semibold text-slate-200">
+                              Etkinlik Sonucu · {activeTopic.title}
+                            </p>
+                            <p className="text-xl font-bold font-num text-white">
+                              %{practiceStats.score} Başarı · {practiceStats.correct} /{' '}
+                              {practiceStats.total} Doğru
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <button
+                              type="button"
+                              onClick={handleResetPracticeAttempt}
+                              className="min-h-[42px] px-4 rounded-[16px] surface-tile text-xs font-semibold text-white inline-flex items-center gap-2 cursor-pointer"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>Tekrar Dene</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => loadPracticeForTopic(true)}
+                              className="min-h-[42px] px-4 rounded-[16px] btn-primary-soft text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                              <span>Yeni Etkinlik Üret</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : null}
+                </section>
+              )}
             </div>
           </div>
         </div>

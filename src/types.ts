@@ -195,3 +195,32 @@ export interface GrammarTopic {
   defaultExamples: GrammarExampleSentence[];
 }
 
+export interface GrammarPracticeBlank {
+  id: string;
+  sentenceBefore: string;
+  sentenceAfter: string;
+  answer: string;
+  options: string[];
+  hintTr: string;
+  explanationTr: string;
+}
+
+export interface GrammarPracticeQA {
+  id: string;
+  question: string;
+  promptTr: string;
+  options: string[];
+  correctAnswer: string;
+  explanationTr: string;
+}
+
+export interface GrammarPracticeSet {
+  topicId: string;
+  fillBlanks: GrammarPracticeBlank[];
+  qaItems: GrammarPracticeQA[];
+  usedFallback: boolean;
+  fromCache?: boolean;
+  note?: string;
+}
+
+
