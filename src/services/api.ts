@@ -10,9 +10,54 @@ import {
   UserProfile,
   WordLookupResult,
 } from '../types.ts';
+import {
+  staticCreateGroup,
+  staticFetchGroupMessages,
+  staticFetchGroups,
+  staticFetchStories,
+  staticGenerateGrammarExamples,
+  staticGenerateGrammarPractice,
+  staticGenerateStory,
+  staticGetCurrentUser,
+  staticJoinGroup,
+  staticLoginUser,
+  staticLogoutUser,
+  staticLookupWord,
+  staticRegisterUser,
+  staticSendGroupMessage,
+  staticSubmitStoryAnswers,
+  staticUpdateProfile,
+} from './staticFallback.ts';
 
 // Keep auth token strictly in memory (never in localStorage)
 let inMemoryToken: string | null = null;
+
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
+function detectStaticOnlyHost(): boolean {
+  if (API_BASE_URL) return false;
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  return (
+    host.endsWith('.github.io') ||
+    host.endsWith('.pages.dev') ||
+    host.endsWith('.netlify.app') ||
+    window.location.protocol === 'file:'
+  );
+}
+
+let backendUnavailable = detectStaticOnlyHost();
+
+class BackendUnavailableError extends Error {
+  constructor() {
+    super('Backend API unavailable on static host');
+    this.name = 'BackendUnavailableError';
+  }
+}
+
+export function isStaticFallbackActive(): boolean {
+  return backendUnavailable;
+}
 
 export function setAuthToken(token: string | null): void {
   inMemoryToken = token;
@@ -23,6 +68,11 @@ export function getAuthToken(): string | null {
 }
 
 async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
+  if (backendUnavailable) {
+    throw new BackendUnavailableError();
+  }
+
+  const targetUrl = API_BASE_URL ? `${API_BASE_URL}${url}` : url;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'X-Requested-With': 'XMLHttpRequest',
@@ -33,17 +83,55 @@ async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
     headers['Authorization'] = `Bearer ${inMemoryToken}`;
   }
 
-  const res = await fetch(url, {
-    ...options,
-    headers,
-    credentials: 'include',
-  });
+  let res: Response;
+  try {
+    res = await fetch(targetUrl, {
+      ...options,
+      headers,
+      credentials: API_BASE_URL ? 'omit' : 'include',
+    });
+  } catch {
+    backendUnavailable = true;
+    throw new BackendUnavailableError();
+  }
+
+  // GitHub Pages / static hosts return 404, 405, or HTML instead of JSON for /api/*
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (
+    res.status === 405 ||
+    (res.status === 404 && !contentType.includes('application/json')) ||
+    (res.ok && contentType.includes('text/html'))
+  ) {
+    backendUnavailable = true;
+    throw new BackendUnavailableError();
+  }
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 404 && !data?.error) {
+      backendUnavailable = true;
+      throw new BackendUnavailableError();
+    }
     throw new Error(data.error || `İstek başarısız (${res.status})`);
   }
   return data as T;
+}
+
+async function withStaticFallback<T>(
+  remoteFn: () => Promise<T>,
+  fallbackFn: () => Promise<T>
+): Promise<T> {
+  if (backendUnavailable) {
+    return fallbackFn();
+  }
+  try {
+    return await remoteFn();
+  } catch (err) {
+    if (err instanceof BackendUnavailableError) {
+      return fallbackFn();
+    }
+    throw err;
+  }
 }
 
 export async function registerUser(payload: {
@@ -52,10 +140,14 @@ export async function registerUser(payload: {
   displayName?: string;
   level: CEFRLevel;
 }): Promise<{ token: string; user: UserProfile }> {
-  const data = await apiFetch<{ token: string; user: UserProfile }>('/api/auth/register', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+  const data = await withStaticFallback(
+    () =>
+      apiFetch<{ token: string; user: UserProfile }>('/api/auth/register', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    () => staticRegisterUser(payload)
+  );
   setAuthToken(data.token);
   return data;
 }
@@ -64,23 +156,36 @@ export async function loginUser(payload: {
   username: string;
   password: string;
 }): Promise<{ token: string; user: UserProfile }> {
-  const data = await apiFetch<{ token: string; user: UserProfile }>('/api/auth/login', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+  const data = await withStaticFallback(
+    () =>
+      apiFetch<{ token: string; user: UserProfile }>('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    () => staticLoginUser(payload)
+  );
   setAuthToken(data.token);
   return data;
 }
 
 export async function logoutUser(): Promise<void> {
-  await apiFetch('/api/auth/logout', { method: 'POST' });
+  await withStaticFallback(
+    () => apiFetch('/api/auth/logout', { method: 'POST' }),
+    () => staticLogoutUser()
+  );
   setAuthToken(null);
 }
 
 export async function getCurrentUser(): Promise<{ user: UserProfile } | null> {
+  if (backendUnavailable) {
+    return staticGetCurrentUser();
+  }
   try {
     return await apiFetch<{ user: UserProfile }>('/api/auth/me');
-  } catch {
+  } catch (err) {
+    if (err instanceof BackendUnavailableError) {
+      return staticGetCurrentUser();
+    }
     return null;
   }
 }
@@ -89,14 +194,21 @@ export async function updateProfile(payload: {
   displayName?: string;
   level?: CEFRLevel;
 }): Promise<{ user: UserProfile }> {
-  return apiFetch<{ user: UserProfile }>('/api/profile', {
-    method: 'PATCH',
-    body: JSON.stringify(payload),
-  });
+  return withStaticFallback(
+    () =>
+      apiFetch<{ user: UserProfile }>('/api/profile', {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }),
+    () => staticUpdateProfile(payload)
+  );
 }
 
 export async function fetchStories(): Promise<{ stories: Story[] }> {
-  return apiFetch<{ stories: Story[] }>('/api/stories');
+  return withStaticFallback(
+    () => apiFetch<{ stories: Story[] }>('/api/stories'),
+    () => staticFetchStories()
+  );
 }
 
 export async function generateStory(payload: {
@@ -104,10 +216,14 @@ export async function generateStory(payload: {
   topic: string;
   fresh?: boolean;
 }): Promise<{ story: Story; usedFallback: boolean; fromCache?: boolean; note?: string }> {
-  return apiFetch('/api/stories/generate', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+  return withStaticFallback(
+    () =>
+      apiFetch('/api/stories/generate', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    () => staticGenerateStory(payload)
+  );
 }
 
 export async function generateGrammarExamples(payload: {
@@ -121,10 +237,14 @@ export async function generateGrammarExamples(payload: {
   fromCache?: boolean;
   note?: string;
 }> {
-  return apiFetch('/api/grammar/examples', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+  return withStaticFallback(
+    () =>
+      apiFetch('/api/grammar/examples', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    () => staticGenerateGrammarExamples(payload)
+  );
 }
 
 export async function generateGrammarPractice(payload: {
@@ -132,10 +252,14 @@ export async function generateGrammarPractice(payload: {
   contextPrompt: string;
   fresh?: boolean;
 }): Promise<GrammarPracticeSet & { fromCache?: boolean }> {
-  return apiFetch('/api/grammar/practice', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+  return withStaticFallback(
+    () =>
+      apiFetch('/api/grammar/practice', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    () => staticGenerateGrammarPractice(payload)
+  );
 }
 
 export async function lookupWord(payload: {
@@ -145,10 +269,14 @@ export async function lookupWord(payload: {
   storyTitle?: string;
   level?: CEFRLevel;
 }): Promise<{ lookup: WordLookupResult; user: UserProfile | null }> {
-  return apiFetch('/api/words/lookup', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+  return withStaticFallback(
+    () =>
+      apiFetch('/api/words/lookup', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    () => staticLookupWord(payload)
+  );
 }
 
 export interface SubmitStoryResponse {
@@ -182,14 +310,21 @@ export async function submitStoryAnswers(
   blankAnswers: Record<string, string>,
   comprehensionAnswers: Record<string, string>
 ): Promise<SubmitStoryResponse> {
-  return apiFetch<SubmitStoryResponse>(`/api/stories/${encodeURIComponent(storyId)}/submit`, {
-    method: 'POST',
-    body: JSON.stringify({ blankAnswers, comprehensionAnswers }),
-  });
+  return withStaticFallback(
+    () =>
+      apiFetch<SubmitStoryResponse>(`/api/stories/${encodeURIComponent(storyId)}/submit`, {
+        method: 'POST',
+        body: JSON.stringify({ blankAnswers, comprehensionAnswers }),
+      }),
+    () => staticSubmitStoryAnswers(storyId, blankAnswers, comprehensionAnswers)
+  );
 }
 
 export async function fetchGroups(): Promise<{ groups: StudyGroup[] }> {
-  return apiFetch<{ groups: StudyGroup[] }>('/api/groups');
+  return withStaticFallback(
+    () => apiFetch<{ groups: StudyGroup[] }>('/api/groups'),
+    () => staticFetchGroups()
+  );
 }
 
 export async function createGroup(payload: {
@@ -197,24 +332,35 @@ export async function createGroup(payload: {
   description: string;
   levelFocus: GroupLevelFocus;
 }): Promise<{ group: StudyGroup; user: UserProfile }> {
-  return apiFetch('/api/groups', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+  return withStaticFallback(
+    () =>
+      apiFetch('/api/groups', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    () => staticCreateGroup(payload)
+  );
 }
 
 export async function joinGroup(payload: {
   groupId?: string;
   inviteCode?: string;
 }): Promise<{ group: StudyGroup; user: UserProfile }> {
-  return apiFetch('/api/groups/join', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+  return withStaticFallback(
+    () =>
+      apiFetch('/api/groups/join', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    () => staticJoinGroup(payload)
+  );
 }
 
 export async function fetchGroupMessages(groupId: string): Promise<{ messages: GroupMessage[] }> {
-  return apiFetch(`/api/groups/${encodeURIComponent(groupId)}/messages`);
+  return withStaticFallback(
+    () => apiFetch(`/api/groups/${encodeURIComponent(groupId)}/messages`),
+    () => staticFetchGroupMessages(groupId)
+  );
 }
 
 export async function sendGroupMessage(
@@ -230,10 +376,14 @@ export async function sendGroupMessage(
     };
   }
 ): Promise<{ message: GroupMessage }> {
-  return apiFetch(`/api/groups/${encodeURIComponent(groupId)}/messages`, {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+  return withStaticFallback(
+    () =>
+      apiFetch(`/api/groups/${encodeURIComponent(groupId)}/messages`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    () => staticSendGroupMessage(groupId, payload)
+  );
 }
 
 export type WsEvent =
@@ -244,15 +394,25 @@ export function createGroupWebSocket(onEvent: (event: WsEvent) => void): {
   subscribeGroup: (groupId: string) => void;
   close: () => void;
 } {
+  if (backendUnavailable || typeof window === 'undefined') {
+    return {
+      subscribeGroup: () => {},
+      close: () => {},
+    };
+  }
+
   let ws: WebSocket | null = null;
   let closedByClient = false;
   let reconnectTimer: number | null = null;
 
   const connect = () => {
-    if (closedByClient) return;
+    if (closedByClient || backendUnavailable) return;
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const tokenParam = inMemoryToken ? `?token=${encodeURIComponent(inMemoryToken)}` : '';
-    ws = new WebSocket(`${protocol}//${window.location.host}/ws${tokenParam}`);
+    const wsBase = API_BASE_URL
+      ? API_BASE_URL.replace(/^http/, 'ws')
+      : `${protocol}//${window.location.host}`;
+    ws = new WebSocket(`${wsBase}/ws${tokenParam}`);
 
     ws.onmessage = (ev) => {
       try {
@@ -264,7 +424,7 @@ export function createGroupWebSocket(onEvent: (event: WsEvent) => void): {
     };
 
     ws.onclose = () => {
-      if (!closedByClient) {
+      if (!closedByClient && !backendUnavailable) {
         reconnectTimer = window.setTimeout(connect, 2500);
       }
     };
