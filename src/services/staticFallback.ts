@@ -761,6 +761,50 @@ export async function staticGenerateStory(payload: {
   level: CEFRLevel;
   topic: string;
 }): Promise<{ story: Story; usedFallback: boolean; fromCache?: boolean; note?: string }> {
+  if (browserSupabase) {
+    try {
+      const { data, error } = await browserSupabase.functions.invoke('lexi-ai', {
+        body: {
+          action: 'generate_story',
+          level: payload.level,
+          topic: payload.topic,
+        },
+      });
+      if (!error && data && typeof data === 'object' && (data as { story?: Story }).story) {
+        const aiStory = (data as { story: Story }).story;
+        // Persist generated story to Supabase lexi_stories & local state
+        try {
+          await browserSupabase.from('lexi_stories').upsert(
+            {
+              id: aiStory.id,
+              title: aiStory.title,
+              level: aiStory.level,
+              category: aiStory.category,
+              estimated_minutes: aiStory.estimatedMinutes,
+              paragraphs: aiStory.paragraphs,
+              target_words: aiStory.targetWords,
+              fill_blanks: aiStory.fillBlanks,
+              comprehension: aiStory.comprehension,
+              source: aiStory.source,
+              created_at: aiStory.createdAt,
+            },
+            { onConflict: 'id' }
+          );
+        } catch {
+          // ignore if RLS prevents story insert
+        }
+        const state = await getStaticState();
+        if (!state.stories.some((s) => s.id === aiStory.id)) {
+          state.stories.unshift(aiStory);
+          persistStaticState(state);
+        }
+        return { story: aiStory, usedFallback: false };
+      }
+    } catch {
+      // fall through to curated fallback below
+    }
+  }
+
   const { stories } = await staticFetchStories();
   const levelMatches = stories.filter((s) => s.level === payload.level);
   const pool = levelMatches.length > 0 ? levelMatches : stories;
@@ -774,17 +818,22 @@ export async function staticGenerateStory(payload: {
     : undefined;
   const chosen = topicMatch || pool[Math.floor(Math.random() * pool.length)] || SEED_STORIES[0];
 
+  const note = browserSupabase
+    ? 'Özel konuyla sınırsız AI hikâye üretimi için Supabase Edge Function (lexi-ai) ve GEMINI_API_KEY sırrının Supabase üzerinde dağıtılmış olması gerekir; şimdilik seçili seviyedeki hazır hikâye sunuldu.'
+    : 'Statik yayın modunda yapay zekâ sunucusu bağlı olmadığı için seçili seviyeye uygun hazır hikâye sunuldu.';
+
   return {
     story: chosen,
     usedFallback: true,
     fromCache: true,
-    note: 'Statik yayın modunda seçili seviyeye uygun hazır hikâye sunuldu.',
+    note,
   };
 }
 
 export async function staticGenerateGrammarExamples(payload: {
   topicId: string;
   focusType: GrammarFocusType;
+  contextPrompt?: string;
 }): Promise<{
   examples: GrammarExampleSentence[];
   usedFallback: boolean;
@@ -792,6 +841,30 @@ export async function staticGenerateGrammarExamples(payload: {
   note?: string;
 }> {
   const topic = GRAMMAR_TOPICS.find((t) => t.id === payload.topicId) || GRAMMAR_TOPICS[0];
+
+  if (browserSupabase) {
+    try {
+      const { data, error } = await browserSupabase.functions.invoke('lexi-ai', {
+        body: {
+          action: 'grammar_examples',
+          topicId: topic.id,
+          topicTitle: topic.title,
+          turkishTitle: topic.turkishTitle,
+          level: topic.level,
+          formulaText: topic.formulaText,
+          focusType: payload.focusType,
+          contextPrompt: payload.contextPrompt || 'Günlük hayat',
+        },
+      });
+      const parsed = data as { examples?: GrammarExampleSentence[] } | null;
+      if (!error && parsed && Array.isArray(parsed.examples) && parsed.examples.length > 0) {
+        return { examples: parsed.examples, usedFallback: false };
+      }
+    } catch {
+      // fall through to curated examples
+    }
+  }
+
   const filtered =
     payload.focusType === 'mixed'
       ? topic.defaultExamples
@@ -806,7 +879,39 @@ export async function staticGenerateGrammarExamples(payload: {
 
 export async function staticGenerateGrammarPractice(payload: {
   topicId: string;
+  contextPrompt?: string;
 }): Promise<GrammarPracticeSet & { fromCache?: boolean }> {
+  const topic = GRAMMAR_TOPICS.find((t) => t.id === payload.topicId) || GRAMMAR_TOPICS[0];
+
+  if (browserSupabase) {
+    try {
+      const { data, error } = await browserSupabase.functions.invoke('lexi-ai', {
+        body: {
+          action: 'grammar_practice',
+          topicId: topic.id,
+          topicTitle: topic.title,
+          turkishTitle: topic.turkishTitle,
+          level: topic.level,
+          formulaText: topic.formulaText,
+          contextPrompt: payload.contextPrompt || 'Günlük hayat',
+        },
+      });
+      const parsed = data as GrammarPracticeSet | null;
+      if (
+        !error &&
+        parsed &&
+        Array.isArray(parsed.fillBlanks) &&
+        parsed.fillBlanks.length > 0 &&
+        Array.isArray(parsed.qaItems) &&
+        parsed.qaItems.length > 0
+      ) {
+        return { ...parsed, usedFallback: false };
+      }
+    } catch {
+      // fall through to curated practice set
+    }
+  }
+
   return getFallbackGrammarPracticeSet(
     payload.topicId,
     'Konuya özel aktif boşluk doldurma ve soru-cevap alıştırmaları hazırlandı.'
@@ -818,6 +923,7 @@ export async function staticLookupWord(payload: {
   sentence: string;
   storyId?: string;
   storyTitle?: string;
+  level?: CEFRLevel;
 }): Promise<{ lookup: WordLookupResult; user: UserProfile | null }> {
   const cleanWord = (payload.word || '').replace(/[^a-zA-Z'-]/g, '').toLowerCase();
   if (!cleanWord) {
@@ -842,6 +948,26 @@ export async function staticLookupWord(payload: {
         otherMeanings: targetHit.otherMeanings,
         source: 'story',
       };
+    }
+  }
+
+  if (!lookupResult && browserSupabase) {
+    try {
+      const { data, error } = await browserSupabase.functions.invoke('lexi-ai', {
+        body: {
+          action: 'lookup_word',
+          word: cleanWord,
+          sentence: payload.sentence,
+          storyTitle: effectiveTitle,
+          level: payload.level || storyObj?.level || 'A1',
+        },
+      });
+      const parsed = data as { lookup?: WordLookupResult } | null;
+      if (!error && parsed?.lookup?.contextualTurkish) {
+        lookupResult = parsed.lookup;
+      }
+    } catch {
+      // fall through to local fallback dictionary
     }
   }
 

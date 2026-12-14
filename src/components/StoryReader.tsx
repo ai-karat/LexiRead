@@ -26,6 +26,7 @@ interface StoryReaderProps {
   story: Story;
   user: UserProfile;
   groups: StudyGroup[];
+  notice?: string | null;
   onBack: () => void;
   onUserUpdated: (user: UserProfile) => void;
   onSharedToGroup: (groupId: string) => void;
@@ -49,6 +50,7 @@ export const StoryReader: React.FC<StoryReaderProps> = ({
   story,
   user,
   groups,
+  notice,
   onBack,
   onUserUpdated,
   onSharedToGroup,
@@ -224,6 +226,12 @@ export const StoryReader: React.FC<StoryReaderProps> = ({
           <span>Metni Dinle</span>
         </button>
       </div>
+
+      {notice && (
+        <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-400/30 text-xs text-amber-200 leading-relaxed">
+          {notice}
+        </div>
+      )}
 
       {/* Main 2-column responsive layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

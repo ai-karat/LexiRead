@@ -59,7 +59,11 @@ export const ReadWorkspace: React.FC<ReadWorkspaceProps> = ({
         story={activeStory}
         user={user}
         groups={groups}
-        onBack={() => onSelectStory(null)}
+        notice={genNotice}
+        onBack={() => {
+          setGenNotice(null);
+          onSelectStory(null);
+        }}
         onUserUpdated={onUserUpdated}
         onSharedToGroup={onSharedToGroup}
       />
