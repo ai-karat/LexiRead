@@ -39,25 +39,53 @@ const STATIC_DB_KEY = 'lexiread_static_db_v1';
 let activeStaticUserId: string | null = null;
 let activeSupabaseUser: UserProfile | null = null;
 
+function stripWrappingQuotes(raw?: string): string {
+  if (!raw) return '';
+  return raw.trim().replace(/^['"]+|['"]+$/g, '').trim();
+}
+
 function normalizeSupabaseUrl(raw?: string): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  return trimmed.replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
+  let value = stripWrappingQuotes(raw);
+  if (!value) return null;
+
+  // Support bare Supabase project reference IDs (e.g. "duanrmycsqgsabxzczzk")
+  if (/^[a-z0-9]{15,32}$/i.test(value)) {
+    value = `https://${value}.supabase.co`;
+  } else if (!/^https?:\/\//i.test(value) && /^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(value)) {
+    value = `https://${value}`;
+  }
+
+  value = value.replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
+
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
 }
 
 const clientSupabaseUrl = normalizeSupabaseUrl(import.meta.env.VITE_SUPABASE_URL);
-const clientSupabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+const clientSupabaseAnonKey = stripWrappingQuotes(import.meta.env.VITE_SUPABASE_ANON_KEY);
 
-const browserSupabase: SupabaseClient | null =
-  clientSupabaseUrl && clientSupabaseAnonKey
-    ? createClient(clientSupabaseUrl, clientSupabaseAnonKey, {
-        auth: {
-          persistSession: false,
-          autoRefreshToken: false,
-        },
-      })
-    : null;
+function createSafeBrowserSupabase(): SupabaseClient | null {
+  if (!clientSupabaseUrl || !clientSupabaseAnonKey) return null;
+  try {
+    return createClient(clientSupabaseUrl, clientSupabaseAnonKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+      },
+    });
+  } catch {
+    return null;
+  }
+}
+
+const browserSupabase: SupabaseClient | null = createSafeBrowserSupabase();
 
 export function isBrowserSupabaseConfigured(): boolean {
   return Boolean(browserSupabase);

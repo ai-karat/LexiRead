@@ -16,16 +16,37 @@ import {
 import { SEED_STORIES } from '../src/data/seedStories.ts';
 import { buildGroupView, db, hashPassword, StoredUser } from './store.ts';
 
+function stripWrappingQuotes(raw?: string): string {
+  if (!raw) return '';
+  return raw.trim().replace(/^['"]+|['"]+$/g, '').trim();
+}
+
 function normalizeSupabaseUrl(raw?: string): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  return trimmed.replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
+  let value = stripWrappingQuotes(raw);
+  if (!value) return null;
+
+  if (/^[a-z0-9]{15,32}$/i.test(value)) {
+    value = `https://${value}.supabase.co`;
+  } else if (!/^https?:\/\//i.test(value) && /^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(value)) {
+    value = `https://${value}`;
+  }
+
+  value = value.replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
+
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
 }
 
 const supabaseUrl = normalizeSupabaseUrl(process.env.SUPABASE_URL);
-const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || '';
-const anonKey = process.env.SUPABASE_ANON_KEY?.trim() || '';
+const serviceRoleKey = stripWrappingQuotes(process.env.SUPABASE_SERVICE_ROLE_KEY);
+const anonKey = stripWrappingQuotes(process.env.SUPABASE_ANON_KEY);
 const supabaseKey = serviceRoleKey || anonKey;
 const usingServiceRole = Boolean(serviceRoleKey);
 
@@ -33,15 +54,21 @@ function toAuthEmail(usernameLower: string): string {
   return `${usernameLower}@users.lexiread.app`;
 }
 
-export const supabaseClient: SupabaseClient | null =
-  supabaseUrl && supabaseKey
-    ? createClient(supabaseUrl, supabaseKey, {
-        auth: {
-          persistSession: false,
-          autoRefreshToken: false,
-        },
-      })
-    : null;
+function createSafeServerSupabase(): SupabaseClient | null {
+  if (!supabaseUrl || !supabaseKey) return null;
+  try {
+    return createClient(supabaseUrl, supabaseKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+      },
+    });
+  } catch {
+    return null;
+  }
+}
+
+export const supabaseClient: SupabaseClient | null = createSafeServerSupabase();
 
 interface DbUserRow {
   id: string;
