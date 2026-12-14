@@ -6,6 +6,7 @@ import {defineConfig} from 'vite';
 
 export default defineConfig({
   base: '/LexiRead/',
+  // mevcut diğer ayarlarınız...
 });
     process.env.VITE_BASE_PATH ||
     (process.env.GITHUB_ACTIONS === 'true' ? '/LexiRead/' : '/');
