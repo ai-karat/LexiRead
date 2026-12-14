@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronUp, Lock, User } from 'lucide-react';
 import { CEFR_LABELS, CEFR_LEVELS, CEFRLevel, UserProfile } from '../types.ts';
-import { loginUser, registerUser } from '../services/api.ts';
+import { isCloudSyncEnabled, loginUser, registerUser } from '../services/api.ts';
 
 interface AuthViewProps {
   onSuccess: (user: UserProfile) => void;
@@ -30,7 +30,14 @@ export const AuthView: React.FC<AuthViewProps> = ({ onSuccess }) => {
         onSuccess(res.user);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'İşlem başarısız oldu.');
+      const baseMsg = err instanceof Error ? err.message : 'İşlem başarısız oldu.';
+      if (mode === 'login' && !isCloudSyncEnabled() && baseMsg.includes('hatalı')) {
+        setError(
+          `${baseMsg} Not: Bu statik yayında bulut veritabanı (Supabase) bağlı olmadığı için yeni kayıtlar yalnızca oluşturuldukları tarayıcıda saklanır.`
+        );
+      } else {
+        setError(baseMsg);
+      }
     } finally {
       setLoading(false);
     }

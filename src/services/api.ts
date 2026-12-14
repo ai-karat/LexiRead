@@ -11,6 +11,7 @@ import {
   WordLookupResult,
 } from '../types.ts';
 import {
+  isBrowserSupabaseConfigured,
   staticCreateGroup,
   staticFetchGroupMessages,
   staticFetchGroups,
@@ -57,6 +58,10 @@ class BackendUnavailableError extends Error {
 
 export function isStaticFallbackActive(): boolean {
   return backendUnavailable;
+}
+
+export function isCloudSyncEnabled(): boolean {
+  return !backendUnavailable || isBrowserSupabaseConfigured();
 }
 
 export function setAuthToken(token: string | null): void {

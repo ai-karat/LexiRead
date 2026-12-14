@@ -59,6 +59,10 @@ const browserSupabase: SupabaseClient | null =
       })
     : null;
 
+export function isBrowserSupabaseConfigured(): boolean {
+  return Boolean(browserSupabase);
+}
+
 function toAuthEmail(usernameLower: string): string {
   return `${usernameLower}@users.lexiread.app`;
 }
@@ -436,21 +440,43 @@ export async function staticRegisterUser(payload: {
   const displayName = payload.displayName?.trim() ? payload.displayName.trim().slice(0, 40) : cleanUsername;
 
   if (browserSupabase) {
+    let supabaseReachable = false;
+    let authUserId = `user-${randomHex(6)}`;
+    let authSucceeded = false;
+
     try {
-      let userId = `user-${randomHex(6)}`;
+      // Check existing profile in lexi_users first to avoid unnecessary auth rate-limit calls
+      const { data: existingRows, error: lookupErr } = await browserSupabase
+        .from('lexi_users')
+        .select('id')
+        .eq('username_lower', cleanLower)
+        .limit(1);
+
+      if (!lookupErr) {
+        supabaseReachable = true;
+        if (Array.isArray(existingRows) && existingRows.length > 0) {
+          throw new Error('Bu kullanıcı adı zaten kayıtlı.');
+        }
+      }
+
       const { data: authData, error: authErr } = await browserSupabase.auth.signUp({
         email: toAuthEmail(cleanLower),
         password: payload.password,
         options: { data: { username: cleanUsername, display_name: displayName, level } },
       });
-      if (authErr && authErr.message.toLowerCase().includes('already')) {
-        throw new Error('Bu kullanıcı adı zaten kayıtlı.');
+
+      if (authErr) {
+        if (authErr.message.toLowerCase().includes('already')) {
+          throw new Error('Bu kullanıcı adı zaten kayıtlı.');
+        }
+      } else if (authData?.user?.id) {
+        supabaseReachable = true;
+        authSucceeded = true;
+        authUserId = authData.user.id;
       }
-      if (authData?.user?.id) {
-        userId = authData.user.id;
-      }
+
       const { data, error } = await browserSupabase.rpc('lexi_register_account', {
-        p_user_id: userId,
+        p_user_id: authUserId,
         p_username: cleanUsername,
         p_username_lower: cleanLower,
         p_display_name: displayName,
@@ -458,6 +484,7 @@ export async function staticRegisterUser(payload: {
         p_password: payload.password,
         p_default_group_id: 'group-a1a2-club',
       });
+
       if (error) {
         if (error.message.includes('USERNAME_EXISTS')) {
           throw new Error('Bu kullanıcı adı zaten kayıtlı.');
@@ -467,8 +494,32 @@ export async function staticRegisterUser(payload: {
         activeSupabaseUser = profile;
         return { token: `supabase-browser-${profile.id}`, user: profile };
       }
+
+      // If schema.sql RPC is not ready yet, still keep Supabase Auth account active across browsers
+      if (authSucceeded) {
+        const authProfile: UserProfile = {
+          id: authUserId,
+          username: cleanUsername,
+          displayName,
+          level,
+          totalPoints: 0,
+          completedStoriesCount: 0,
+          averageScore: 0,
+          joinedGroupIds: ['group-a1a2-club'],
+          studiedWords: [],
+          completedStories: [],
+          createdAt: new Date().toISOString(),
+        };
+        activeSupabaseUser = authProfile;
+        await syncUserToBrowserSupabase(authProfile);
+        return { token: `supabase-browser-${authProfile.id}`, user: authProfile };
+      }
+
+      if (supabaseReachable) {
+        throw new Error('Supabase kayıt işlemi tamamlanamadı.');
+      }
     } catch (err) {
-      if (err instanceof Error && err.message.includes('kayıtlı')) {
+      if (err instanceof Error && (err.message.includes('kayıtlı') || err.message.includes('Supabase'))) {
         throw err;
       }
     }
@@ -518,18 +569,67 @@ export async function staticLoginUser(payload: {
   }
 
   if (browserSupabase) {
+    let rpcOrAuthChecked = false;
     try {
       const { data, error } = await browserSupabase.rpc('lexi_verify_account', {
         p_username_lower: cleanLower,
         p_password: payload.password,
       });
+      if (!error) {
+        rpcOrAuthChecked = true;
+      }
       if (!error && data) {
         const profile = rowToUserProfile(data as DbUserRow);
         activeSupabaseUser = profile;
         return { token: `supabase-browser-${profile.id}`, user: profile };
       }
+
+      // Fallback to Supabase Auth email/password sign-in across browsers
+      const { data: authData, error: authErr } = await browserSupabase.auth.signInWithPassword({
+        email: toAuthEmail(cleanLower),
+        password: payload.password,
+      });
+      if (!authErr && authData?.user) {
+        const { data: userRows } = await browserSupabase
+          .from('lexi_users')
+          .select('*')
+          .eq('username_lower', cleanLower)
+          .limit(1);
+
+        if (Array.isArray(userRows) && userRows.length > 0) {
+          const profile = rowToUserProfile(userRows[0] as DbUserRow);
+          activeSupabaseUser = profile;
+          return { token: `supabase-browser-${profile.id}`, user: profile };
+        }
+
+        const meta = (authData.user.user_metadata || {}) as Record<string, unknown>;
+        const profile: UserProfile = {
+          id: authData.user.id,
+          username: typeof meta.username === 'string' ? meta.username : cleanLower,
+          displayName: typeof meta.display_name === 'string' ? meta.display_name : cleanLower,
+          level: isValidCEFRLevel(meta.level) ? meta.level : 'A1',
+          totalPoints: 0,
+          completedStoriesCount: 0,
+          averageScore: 0,
+          joinedGroupIds: ['group-a1a2-club'],
+          studiedWords: [],
+          completedStories: [],
+          createdAt: authData.user.created_at || new Date().toISOString(),
+        };
+        activeSupabaseUser = profile;
+        await syncUserToBrowserSupabase(profile);
+        return { token: `supabase-browser-${profile.id}`, user: profile };
+      }
+      if (authErr) {
+        rpcOrAuthChecked = true;
+      }
     } catch {
-      // fall through to local static store
+      // fall through to local static store on network failure
+    }
+
+    const isSeedDemo = cleanLower === 'elif_a2' || cleanLower === 'can_a1';
+    if (rpcOrAuthChecked && !isSeedDemo) {
+      throw new Error('Kullanıcı adı veya şifre hatalı.');
     }
   }
 
@@ -594,21 +694,30 @@ export async function staticFetchStories(): Promise<{ stories: Story[] }> {
         .select('*')
         .order('created_at', { ascending: false });
       if (!error && Array.isArray(data) && data.length > 0) {
-        const stories: Story[] = data.map((row: Record<string, unknown>) => ({
-          id: String(row.id),
-          title: String(row.title),
-          level: isValidCEFRLevel(row.level) ? row.level : 'A1',
-          category: String(row.category || 'Okuma'),
-          estimatedMinutes: Number(row.estimated_minutes) || 3,
-          paragraphs: Array.isArray(row.paragraphs) ? (row.paragraphs as string[]) : [],
-          targetWords: Array.isArray(row.target_words) ? (row.target_words as Story['targetWords']) : [],
-          fillBlanks: Array.isArray(row.fill_blanks) ? (row.fill_blanks as Story['fillBlanks']) : [],
-          comprehension: Array.isArray(row.comprehension)
-            ? (row.comprehension as Story['comprehension'])
-            : [],
-          source: (row.source as Story['source']) || 'cached',
-          createdAt: String(row.created_at || new Date().toISOString()),
-        }));
+        const merged = new Map<string, Story>();
+        for (const seed of SEED_STORIES) {
+          merged.set(seed.id, seed);
+        }
+        for (const row of data as Record<string, unknown>[]) {
+          merged.set(String(row.id), {
+            id: String(row.id),
+            title: String(row.title),
+            level: isValidCEFRLevel(row.level) ? row.level : 'A1',
+            category: String(row.category || 'Okuma'),
+            estimatedMinutes: Number(row.estimated_minutes) || 3,
+            paragraphs: Array.isArray(row.paragraphs) ? (row.paragraphs as string[]) : [],
+            targetWords: Array.isArray(row.target_words) ? (row.target_words as Story['targetWords']) : [],
+            fillBlanks: Array.isArray(row.fill_blanks) ? (row.fill_blanks as Story['fillBlanks']) : [],
+            comprehension: Array.isArray(row.comprehension)
+              ? (row.comprehension as Story['comprehension'])
+              : [],
+            source: (row.source as Story['source']) || 'cached',
+            createdAt: String(row.created_at || new Date().toISOString()),
+          });
+        }
+        const stories = Array.from(merged.values()).sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
         return { stories };
       }
     } catch {
