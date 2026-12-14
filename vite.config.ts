@@ -4,8 +4,9 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
-export default defineConfig(() => {
-  const base =
+export default defineConfig({
+  base: '/LexiRead/',
+});
     process.env.VITE_BASE_PATH ||
     (process.env.GITHUB_ACTIONS === 'true' ? '/LexiRead/' : '/');
 
